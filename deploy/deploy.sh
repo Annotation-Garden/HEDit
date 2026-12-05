@@ -67,6 +67,18 @@ run_container() {
         "${REGISTRY_IMAGE}" || error_exit "Failed to start container"
 }
 
+connect_hed_lsp_network() {
+    # On hedtools the hed-lsp daemon runs on the Docker network "hed-lsp";
+    # joining it lets HED_LSP_URL=http://hed-lsp:38530 resolve. Elsewhere the
+    # network does not exist and HEDit uses the public daemon URL.
+    if docker network inspect hed-lsp > /dev/null 2>&1; then
+        docker network connect hed-lsp "${CONTAINER_NAME}" || \
+            echo "[WARN] Could not attach ${CONTAINER_NAME} to the hed-lsp network"
+    else
+        echo "Docker network hed-lsp not found; ${CONTAINER_NAME} uses HED_LSP_URL as configured"
+    fi
+}
+
 wait_for_health() {
     echo "Waiting for container to be healthy..."
     for i in {1..30}; do
@@ -94,6 +106,7 @@ sync_env
 pull_image
 stop_existing_container
 run_container
+connect_hed_lsp_network
 sleep 3
 wait_for_health
 

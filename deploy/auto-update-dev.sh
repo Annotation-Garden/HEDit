@@ -57,5 +57,14 @@ if [ "$RUNNING_ID" != "$NEW_ID" ]; then
         $ENV_ARGS \
         "$REGISTRY_IMAGE" > /dev/null
 
+    # On hedtools the hed-lsp daemon runs on the Docker network "hed-lsp";
+    # joining it lets HED_LSP_URL=http://hed-lsp:38530 resolve.
+    if docker network inspect hed-lsp > /dev/null 2>&1; then
+        docker network connect hed-lsp "$CONTAINER_NAME" || \
+            echo "[$(date '+%Y-%m-%d %H:%M')] WARNING: Could not attach $CONTAINER_NAME to the hed-lsp network"
+    else
+        echo "[$(date '+%Y-%m-%d %H:%M')] Docker network hed-lsp not found; $CONTAINER_NAME uses HED_LSP_URL as configured"
+    fi
+
     echo "[$(date '+%Y-%m-%d %H:%M')] Dev updated: ${NEW_ID:7:12}"
 fi

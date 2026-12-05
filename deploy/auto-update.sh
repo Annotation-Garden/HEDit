@@ -180,6 +180,15 @@ deploy_update() {
     if [ $? -eq 0 ]; then
         log "✓ Container started successfully"
 
+        # On hedtools the hed-lsp daemon runs on the Docker network "hed-lsp";
+        # joining it lets HED_LSP_URL=http://hed-lsp:38530 resolve.
+        if docker network inspect hed-lsp > /dev/null 2>&1; then
+            docker network connect hed-lsp "$CONTAINER_NAME" || \
+                log "Warning: Could not attach $CONTAINER_NAME to the hed-lsp network"
+        else
+            log "Docker network hed-lsp not found; $CONTAINER_NAME uses HED_LSP_URL as configured"
+        fi
+
         # Wait for health check
         log "Waiting for container to be healthy..."
         for i in {1..30}; do
