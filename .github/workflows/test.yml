@@ -67,13 +67,17 @@ jobs:
 
       - name: Set up Bun for the hed-lsp daemon
         uses: oven-sh/setup-bun@v2
+        with:
+          # hed-lsp's packageManager at HED_LSP_DAEMON_REF; change the two together
+          bun-version: 1.4.3
 
       - name: Build and start the hed-lsp daemon (for tests/lsp/ live HTTP tests)
         env:
           # hed-lsp commit that serves the /v1 daemon with schema 8.4.0
-          # (epic tip on feature/issue-52-epic-hed-engine); move to a tag
-          # once the daemon is released.
-          HED_LSP_DAEMON_REF: a449a75
+          # (epic tip on feature/issue-52-epic-hed-engine). Move it to a
+          # hed-lsp main commit or tag once epic #52 merges; the epic is
+          # merged with a merge commit, so this SHA stays reachable.
+          HED_LSP_DAEMON_REF: a449a756f984a08784f22912d1ed2f1663e88fa8
         run: |
           git clone https://github.com/hed-standard/hed-lsp.git "$RUNNER_TEMP/hed-lsp-daemon"
           git -C "$RUNNER_TEMP/hed-lsp-daemon" checkout --quiet "${HED_LSP_DAEMON_REF}"
