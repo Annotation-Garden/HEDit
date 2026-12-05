@@ -51,11 +51,9 @@ class TagSuggester(Protocol):
 
     async def suggest(self, *queries: str, use_semantic: bool | None = None) -> HedSuggestResult:
         """Return tag suggestions for each query."""
-        ...
 
     async def shutdown(self) -> None:
         """Release the client's resources."""
-        ...
 
 
 def _log_failure(message: str) -> None:

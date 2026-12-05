@@ -31,11 +31,14 @@ def daemon_url() -> str:
     """URL of a running hed-lsp daemon, skipping when none answers."""
     url = os.environ.get("HED_LSP_URL", LOCAL_DAEMON_URL).rstrip("/")
     try:
-        response = httpx.get(f"{url}/v1/health", timeout=3.0)
+        status = httpx.get(f"{url}/v1/health", timeout=3.0).status_code
     except httpx.HTTPError as exc:
-        pytest.skip(f"No hed-lsp daemon at {url} ({exc!r}); start one to run live tests")
-    if response.status_code != 200:
-        pytest.skip(f"hed-lsp daemon at {url} is not ready (HTTP {response.status_code})")
+        status = None
+        reason = f"No hed-lsp daemon at {url} ({exc!r}); start one to run live tests"
+    else:
+        reason = f"hed-lsp daemon at {url} is not ready (HTTP {status})"
+    if status != 200:
+        pytest.skip(reason)
     return url
 
 
