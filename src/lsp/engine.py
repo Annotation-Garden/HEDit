@@ -12,7 +12,9 @@ own client address for the daemon's rate limit.
 
 When the daemon cannot be reached, `suggest()` returns a failure result
 and callers skip suggestions, as they do without any client. The first
-failure in a process is logged as a warning, later ones at debug.
+failure in a process is logged as a warning, later ones at debug. After a
+transport error or timeout, calls are skipped for 60 s, and a malformed
+`HED_LSP_URL` turns suggestions off instead of raising.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from typing import Any, Protocol
 
 import httpx
@@ -30,6 +33,12 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_HED_LSP_URL = "https://hedtools.org/hed-lsp"
 DEFAULT_TIMEOUT_SECONDS = 10.0
+# Connecting gets a shorter budget than the whole call, so a daemon that is
+# down (or a dropped route) costs seconds, not the full timeout.
+DEFAULT_CONNECT_TIMEOUT_SECONDS = 2.0
+# After a transport error or timeout, calls are skipped for this long, so a
+# hung or unreachable daemon does not add its timeout to every request.
+UNAVAILABLE_COOLDOWN_SECONDS = 60.0
 # A 429 or 503 is retried once, and only when the daemon asks for a wait
 # this short; a longer wait (a schema in backoff, an exhausted bucket) is
 # not worth holding an annotation request for.
@@ -93,14 +102,24 @@ class HedEngineClient:
         schema_version: str = "8.4.0",
         max_results: int = 10,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        connect_timeout: float = DEFAULT_CONNECT_TIMEOUT_SECONDS,
         max_retry_after: float = MAX_RETRY_AFTER_SECONDS,
+        cooldown: float = UNAVAILABLE_COOLDOWN_SECONDS,
     ) -> None:
         url = base_url or os.environ.get("HED_LSP_URL") or DEFAULT_HED_LSP_URL
         self._base_url = url.rstrip("/")
         self._schema_version = schema_version
         self._max_results = max_results
-        self._timeout = timeout
+        self._timeout = httpx.Timeout(timeout, connect=connect_timeout)
         self._max_retry_after = max_retry_after
+        self._cooldown = cooldown
+        # Monotonic time before which calls are skipped after a transport error.
+        self._unavailable_until = 0.0
+        # A URL that cannot be used makes this client behave as no client:
+        # every call returns a failure result, and suggest() never raises.
+        self._config_error = _check_url(self._base_url)
+        if self._config_error is not None:
+            _log_failure(self._config_error)
         # The HTTP client is bound to the event loop it was created on; the
         # CLI may run commands on separate loops, so it is rebuilt per loop.
         self._http: httpx.AsyncClient | None = None
@@ -149,11 +168,24 @@ class HedEngineClient:
         """
         if not queries:
             return HedSuggestResult(success=False, error="No queries provided")
+        if self._config_error is not None:
+            return HedSuggestResult(success=False, error=self._config_error)
+        if time.monotonic() < self._unavailable_until:
+            message = f"hed-lsp daemon at {self._base_url} skipped during cool-down"
+            logger.debug("%s", message)
+            return HedSuggestResult(success=False, error=message)
 
         chunk_size = MAX_SEMANTIC_QUERIES_PER_REQUEST if use_semantic else MAX_QUERIES_PER_REQUEST
         raw_clean: dict[str, list[str]] = {}
         suggestions: list[HedSuggestion] = []
         seen: set[str] = set()
+
+        def failure(message: str) -> HedSuggestResult:
+            # Keep what earlier chunks returned; the result is still a failure.
+            _log_failure(message)
+            return HedSuggestResult(
+                success=False, suggestions=suggestions, error=message, raw=raw_clean
+            )
 
         for start in range(0, len(queries), chunk_size):
             chunk = list(queries[start : start + chunk_size])
@@ -167,34 +199,34 @@ class HedEngineClient:
 
             try:
                 response = await self._post_suggest(body)
+            except httpx.TransportError as exc:
+                self._unavailable_until = time.monotonic() + self._cooldown
+                return failure(
+                    f"hed-lsp daemon at {self._base_url} unreachable: {exc!r}; "
+                    f"skipping calls for {self._cooldown:g} s"
+                )
             except httpx.HTTPError as exc:
-                message = f"hed-lsp daemon at {self._base_url} unreachable: {exc!r}"
-                _log_failure(message)
-                return HedSuggestResult(success=False, error=message)
+                return failure(f"hed-lsp daemon at {self._base_url} request failed: {exc!r}")
 
             if response.status_code != 200:
-                message = (
+                return failure(
                     f"hed-lsp daemon at {self._base_url} answered {response.status_code}"
                     f" ({_error_code(response)})"
                 )
-                _log_failure(message)
-                return HedSuggestResult(success=False, error=message)
 
             try:
                 payload = response.json()
             except ValueError:
-                message = f"hed-lsp daemon at {self._base_url} returned a body that is not JSON"
-                _log_failure(message)
-                return HedSuggestResult(success=False, error=message)
+                return failure(
+                    f"hed-lsp daemon at {self._base_url} returned a body that is not JSON"
+                )
 
             results = payload.get("results") if isinstance(payload, dict) else None
             if not isinstance(results, list):
-                message = (
+                return failure(
                     f"Unexpected /v1/suggest response shape from {self._base_url}: "
                     f"{type(payload).__name__}"
                 )
-                _log_failure(message)
-                return HedSuggestResult(success=False, error=message)
 
             for item in results:
                 if not isinstance(item, dict):
@@ -232,6 +264,19 @@ class HedEngineClient:
                 logger.debug("hed-lsp HTTP client close error: %s", exc)
             self._http = None
             self._http_loop = None
+
+
+def _check_url(url: str) -> str | None:
+    """Why `url` cannot be used as the daemon URL, or None when it can."""
+    try:
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL as exc:
+        return f"HED_LSP_URL {url!r} is not a valid URL ({exc}); tag suggestions are off"
+    if parsed.scheme not in ("http", "https") or not parsed.host:
+        return (
+            f"HED_LSP_URL {url!r} must be an http or https URL with a host; tag suggestions are off"
+        )
+    return None
 
 
 def _error_code(response: httpx.Response) -> str:

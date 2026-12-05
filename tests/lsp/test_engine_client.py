@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 
 import httpx
 import pytest
@@ -30,6 +31,8 @@ FIXTURE_URL = "http://hed-lsp.test"
 def daemon_url() -> str:
     """URL of a running hed-lsp daemon, skipping when none answers."""
     url = os.environ.get("HED_LSP_URL", LOCAL_DAEMON_URL).rstrip("/")
+    if httpx.URL(url).host.endswith("hedtools.org"):
+        pytest.skip(f"HED_LSP_URL {url} is the public daemon; live tests run only locally")
     try:
         status = httpx.get(f"{url}/v1/health", timeout=3.0).status_code
     except httpx.HTTPError as exc:
@@ -145,18 +148,28 @@ async def test_no_queries_is_a_failure_without_a_request() -> None:
 
 
 @respx.mock
-async def test_429_with_short_retry_after_is_retried_once() -> None:
+@pytest.mark.parametrize(
+    ("status", "code", "retry_after"),
+    [(429, "RATE_LIMITED", 1), (503, "SEMANTIC_BUSY", 5)],
+)
+async def test_short_retry_after_is_waited_out_and_retried_once(
+    status: int, code: str, retry_after: int
+) -> None:
     route = respx.post(f"{FIXTURE_URL}/v1/suggest").mock(
         side_effect=[
-            httpx.Response(429, headers={"Retry-After": "1"}, json=_error_body("RATE_LIMITED")),
+            httpx.Response(
+                status, headers={"Retry-After": str(retry_after)}, json=_error_body(code)
+            ),
             httpx.Response(200, json=_suggest_body(("button press", ["Button", "Press"]))),
         ]
     )
     client = HedEngineClient(FIXTURE_URL)
+    started = time.monotonic()
     try:
         result = await client.suggest("button press")
     finally:
         await client.shutdown()
+    assert time.monotonic() - started >= retry_after
     assert route.call_count == 2
     assert result.success
     assert [s.tag for s in result.suggestions] == ["Button", "Press"]
@@ -281,3 +294,95 @@ async def test_live_validation_agent_gets_suggestions_through_engine(daemon_url:
     finally:
         await client.shutdown()
     assert {"Button", "Press"} & set(suggestions["button press"])
+
+
+async def test_live_semantic_batch_is_split_at_20(daemon_url: str) -> None:
+    """25 semantic queries exceed the daemon's MAX_SEMANTIC_QUERIES (20)."""
+    queries = [f"button {i}" for i in range(25)]
+    client = HedEngineClient(daemon_url)
+    try:
+        result = await client.suggest(*queries, use_semantic=True)
+    finally:
+        await client.shutdown()
+    assert result.success, result.error
+    assert set(result.raw) == set(queries)
+
+
+@pytest.mark.parametrize("url", ["http://host:abc", "ftp://host", "not a url", "http://"])
+async def test_malformed_url_behaves_as_no_client(
+    url: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger=engine.logger.name):
+        client = HedEngineClient(url)
+        result = await client.suggest("button press")
+        again = await client.suggest("button press")
+    await client.shutdown()
+    assert not result.success and not again.success
+    assert "HED_LSP_URL" in (result.error or "")
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+
+
+async def test_refused_connection_starts_a_cooldown() -> None:
+    """A real refused port: the first call fails, the next is skipped at once."""
+    client = HedEngineClient("http://127.0.0.1:1")
+    try:
+        first = await client.suggest("button press")
+        started = time.monotonic()
+        second = await client.suggest("button press")
+        elapsed = time.monotonic() - started
+    finally:
+        await client.shutdown()
+    assert not first.success and "unreachable" in (first.error or "")
+    assert not second.success and "cool-down" in (second.error or "")
+    assert elapsed < 0.1
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "error", [httpx.ConnectTimeout("connect timed out"), httpx.ReadTimeout("read timed out")]
+)
+async def test_timeout_starts_a_cooldown_that_expires(error: httpx.TransportError) -> None:
+    route = respx.post(f"{FIXTURE_URL}/v1/suggest").mock(
+        side_effect=[error, httpx.Response(200, json=_suggest_body(("red", ["Red"])))]
+    )
+    client = HedEngineClient(FIXTURE_URL, cooldown=0.5)
+    try:
+        assert not (await client.suggest("red")).success
+        skipped = await client.suggest("red")
+        assert route.call_count == 1
+        assert "cool-down" in (skipped.error or "")
+        await asyncio.sleep(0.6)
+        after = await client.suggest("red")
+    finally:
+        await client.shutdown()
+    assert route.call_count == 2
+    assert after.success and after.raw == {"red": ["Red"]}
+
+
+def test_connect_timeout_is_shorter_than_the_call_timeout() -> None:
+    client = HedEngineClient(FIXTURE_URL)
+    assert client._timeout.connect == engine.DEFAULT_CONNECT_TIMEOUT_SECONDS == 2.0
+    assert client._timeout.read == engine.DEFAULT_TIMEOUT_SECONDS == 10.0
+
+
+@respx.mock
+async def test_failure_in_a_later_chunk_keeps_earlier_results() -> None:
+    first = [f"q{i}" for i in range(engine.MAX_QUERIES_PER_REQUEST)]
+    queries = [*first, "late"]
+    route = respx.post(f"{FIXTURE_URL}/v1/suggest").mock(
+        side_effect=[
+            httpx.Response(200, json=_suggest_body(*[(q, ["Red"]) for q in first])),
+            httpx.Response(503, headers={"Retry-After": "30"}, json=_error_body("OVERLOADED")),
+        ]
+    )
+    client = HedEngineClient(FIXTURE_URL)
+    try:
+        result = await client.suggest(*queries)
+    finally:
+        await client.shutdown()
+    assert route.call_count == 2
+    assert not result.success
+    assert "503" in (result.error or "")
+    assert set(result.raw) == set(first)
+    assert [s.tag for s in result.suggestions] == ["Red"]
