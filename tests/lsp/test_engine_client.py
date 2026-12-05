@@ -25,13 +25,15 @@ from src.lsp.engine import HedEngineClient
 
 LOCAL_DAEMON_URL = "http://127.0.0.1:38530"
 FIXTURE_URL = "http://hed-lsp.test"
+PUBLIC_DAEMON_HOST = "hedtools.org"
 
 
 @pytest.fixture(scope="session")
 def daemon_url() -> str:
     """URL of a running hed-lsp daemon, skipping when none answers."""
     url = os.environ.get("HED_LSP_URL", LOCAL_DAEMON_URL).rstrip("/")
-    if httpx.URL(url).host.endswith("hedtools.org"):
+    host = httpx.URL(url).host
+    if host == PUBLIC_DAEMON_HOST or host.endswith(f".{PUBLIC_DAEMON_HOST}"):
         pytest.skip(f"HED_LSP_URL {url} is the public daemon; live tests run only locally")
     try:
         status = httpx.get(f"{url}/v1/health", timeout=3.0).status_code
