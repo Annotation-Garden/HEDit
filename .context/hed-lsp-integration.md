@@ -1,48 +1,45 @@
 # HED Language Server Protocol (LSP) Integration
 
 ## Overview
-The HED LSP provides semantic search capabilities for finding valid HED tags from natural language descriptions. It is used by the OSA project's `suggest_hed_tags` tool and should be integrated into HEDit for better tag discovery.
+hed-lsp suggests valid HED tags for natural language terms, such as "button press" or "visual flash".
+HEDit uses it in two places:
+the semantic preprocessing node of the workflow (hints from extracted keywords)
+and the validation agent (replacements for invalid tags).
+Instead of relying solely on the LLM's knowledge of HED tags, which can hallucinate,
+the suggestions come from the actual schema.
 
-## HED LSP Repository
-- Location: `~/Documents/git/HED/hed-lsp/`
-- CLI tool: `server/out/cli.js`
-- Also installable as `hed-suggest` global CLI
+## How HEDit reaches hed-lsp
+- **HTTP daemon (default, API server and CLI):** `src/lsp/engine.py`, `HedEngineClient`.
+  It calls `POST {HED_LSP_URL}/v1/suggest`,
+  with `HED_LSP_URL` defaulting to the public daemon at `https://hedtools.org/hed-lsp`.
+  The timeout is 10 seconds, and a 429 or 503 is retried once when `Retry-After` is at most 5 seconds.
+  The contract is hed-lsp `docs/daemon.md`.
+- **Local daemon (opt-in, CLI only):** `hedit lsp start` runs `src/lsp/daemon.py`,
+  which spawns a local hed-lsp `server.js` (`HED_LSP_SERVER_JS` or `--server-js`)
+  and serves it on a Unix socket.
+  When that socket exists, the CLI uses it through `HedLspClient.connect_unix` instead of the HTTP daemon.
 
-## How It Works
-1. Takes natural language search terms (e.g., "button press", "visual flash")
-2. Performs semantic search against the HED schema vocabulary
-3. Returns ranked list of matching HED tags per search term
+Both clients return the same `HedSuggestResult`, and callers type them as `TagSuggester`.
+When the daemon cannot be reached, suggestions are skipped with one warning per process,
+and validation is unaffected.
+`HED_LSP_DISABLE=1` (API server) and `HEDIT_LSP=0` (CLI) turn suggestions off.
 
-## CLI Usage
+## Deployment
+The HEDit image does not build hed-lsp; it keeps Node only for the hed-javascript validator.
+On hedtools the deploy scripts attach the HEDit containers to the `hed-lsp` Docker network when it exists,
+so the server sets `HED_LSP_URL=http://hed-lsp:38530`
+and HEDit has its own client address for the daemon's rate limit.
+Elsewhere HEDit uses the public URL.
+
+## Local development
+Run a daemon from a hed-lsp checkout and point HEDit at it:
+
 ```bash
-# Using global install
-hed-suggest --json --top 10 "button press" "visual flash"
-
-# Using local dev path
-node ~/Documents/git/HED/hed-lsp/server/out/cli.js --json --top 10 "button press"
+bun install && bun run compile
+node server/out/daemon/main.js   # listens on 127.0.0.1:38530
+export HED_LSP_URL=http://127.0.0.1:38530
+uv run pytest tests/lsp/test_engine_client.py -v
 ```
 
-## Output Format
-```json
-{
-  "button press": ["Press", "Button", "Response-button", "Mouse-button"],
-  "visual flash": ["Flash", "Flickering", "Visual-presentation"]
-}
-```
-
-## Discovery Order (from OSA implementation)
-1. Check PATH for `hed-suggest` CLI (global install)
-2. Check `HED_LSP_PATH` environment variable
-3. Check common dev path: `~/Documents/git/HED/hed-lsp/server/out/cli.js`
-4. Graceful degradation: returns empty results if unavailable
-
-## Integration Strategy for HEDit
-The annotation agent could use HED LSP to:
-1. Convert natural language concepts to valid HED tag candidates
-2. Validate tag choices against schema before annotation
-3. Provide tag suggestions in the CLI and API responses
-
-This is similar to how OSA's `suggest_hed_tags` tool works (see `osa/src/assistants/hed/tools.py`).
-
-## Key Advantage
-Instead of relying solely on the LLM's knowledge of HED tags (which can hallucinate), the LSP provides ground-truth tag lookup from the actual schema, reducing invalid tag usage.
+The live tests in `tests/lsp/test_engine_client.py` are skipped when no daemon answers at `HED_LSP_URL`
+(default `http://127.0.0.1:38530`).
