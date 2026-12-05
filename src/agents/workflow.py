@@ -18,7 +18,7 @@ from src.agents.evaluation_agent import EvaluationAgent
 from src.agents.feedback_summarizer import FeedbackSummarizer
 from src.agents.state import HedAnnotationState
 from src.agents.validation_agent import ValidationAgent
-from src.lsp import HedLspClient
+from src.lsp import TagSuggester
 from src.utils import extract_text_content
 from src.utils.schema_loader import HedSchemaLoader
 
@@ -51,7 +51,7 @@ class HedAnnotationWorkflow:
         validator_path: Path | None = None,
         use_js_validator: bool = True,
         enable_semantic_search: bool = True,
-        lsp_client: HedLspClient | None = None,
+        lsp_client: TagSuggester | None = None,
     ) -> None:
         """Initialize the workflow.
 
@@ -73,7 +73,7 @@ class HedAnnotationWorkflow:
             enable_semantic_search: Whether to include the semantic_preprocess
                 node in the graph. The node is only useful when an
                 `lsp_client` is also provided.
-            lsp_client: Pre-built, already-initialized HedLspClient. The
+            lsp_client: Suggestion client (HedEngineClient or HedLspClient). The
                 caller (FastAPI lifespan, CLI executor) owns the client's
                 lifetime. None disables LSP-backed tag enrichment.
         """
@@ -81,7 +81,7 @@ class HedAnnotationWorkflow:
         self.schema_dir = schema_dir
         # Keyword extraction always runs; LSP enrichment requires an injected client
         self.enable_semantic_search = enable_semantic_search
-        self.lsp_client: HedLspClient | None = lsp_client
+        self.lsp_client: TagSuggester | None = lsp_client
 
         # Initialize legacy schema loader for validation
         self.schema_loader = HedSchemaLoader()
@@ -229,7 +229,7 @@ class HedAnnotationWorkflow:
 
         This node runs before annotation to provide semantic hints based on
         the input description. It uses the feedback LLM to extract keywords,
-        then passes those keywords to hed-lsp CLI for tag suggestions.
+        then passes those keywords to the hed-lsp engine for tag suggestions.
         Only runs on the first iteration.
 
         Args:
@@ -248,9 +248,9 @@ class HedAnnotationWorkflow:
         # Step 1: Extract keywords from the description using LLM
         keywords = await self._extract_keywords(state["input_description"])
 
-        # Step 2: One batched hed/suggest call over the persistent LSP
-        # connection. The previous per-keyword loop spawned the hed-suggest
-        # CLI once per keyword and dominated request latency (~6 s/spawn).
+        # Step 2: One batched suggest call to the hed-lsp engine (HTTP
+        # daemon or local LSP socket). The previous per-keyword loop spawned
+        # the hed-suggest CLI once per keyword (~6 s/spawn).
         semantic_hints: list[dict] = []
 
         if keywords and self.lsp_client is not None:

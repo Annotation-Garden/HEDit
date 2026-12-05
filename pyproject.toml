@@ -49,8 +49,8 @@ Issues = "https://github.com/Annotation-Garden/hedit/issues"
 
 [project.optional-dependencies]
 # Standalone mode: run LangGraph workflow locally without backend (~2GB)
-# Note: hed-lsp CLI is recommended for semantic tag suggestions
-# Install separately: https://github.com/hed-standard/hed-lsp
+# Tag suggestions come from the hed-lsp HTTP daemon (HED_LSP_URL, default
+# https://hedtools.org/hed-lsp); no local hed-lsp install is needed.
 standalone = [
     "langgraph>=0.2.0",
     "langchain>=0.3.0",
