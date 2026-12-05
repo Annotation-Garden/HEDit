@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from src.agents.vision_agent import VisionAgent
     from src.agents.workflow import HedAnnotationWorkflow
-    from src.lsp import HedLspClient
+    from src.lsp import TagSuggester
 
 # Flag to track if standalone dependencies are available
 _STANDALONE_AVAILABLE: bool | None = None
@@ -106,13 +106,14 @@ class LocalExecutionBackend(ExecutionBackend):
         self._workflow: HedAnnotationWorkflow | None = None
         self._vision_agent: VisionAgent | None = None
 
-        # LSP client resolution is async, so it happens on first use; None
-        # means "not yet attempted". After resolution it's either a live
-        # HedLspClient (daemon was running) or stays None (use without LSP).
-        self._lsp_client: HedLspClient | None = None
+        # Suggestion client resolution is async, so it happens on first use.
+        # After resolution it is a HedLspClient on the local `hedit lsp`
+        # daemon's socket when that daemon runs, otherwise a HedEngineClient
+        # for the hed-lsp HTTP daemon, or None when HEDIT_LSP=0.
+        self._lsp_client: TagSuggester | None = None
         self._lsp_resolved = False
-        # When True, we created the client ourselves (one-shot spawn) and
-        # are responsible for shutting it down at executor close.
+        # True for the HTTP client, which this executor created and closes
+        # at the end of each command (it reopens on the next one).
         self._owns_lsp_client = False
 
     @property
@@ -199,13 +200,13 @@ class LocalExecutionBackend(ExecutionBackend):
         return self._workflow
 
     async def _ensure_lsp_client(self) -> None:
-        """Decide whether to use a hed-lsp client for this command.
+        """Decide which tag-suggestion client this command uses.
 
-        Opt-in behavior: if a daemon socket is present at the per-user
-        runtime dir, connect and use it. Otherwise leave the client as
-        None — the workflow will run without LSP enrichment. Users who
-        want LSP enrichment without a daemon can run `hedit lsp start`
-        first. Setting HEDIT_LSP=0 disables LSP entirely.
+        If the opt-in local daemon (`hedit lsp start`) is running, connect
+        to its Unix socket. Otherwise use the hed-lsp HTTP daemon at
+        `HED_LSP_URL` (default: the public instance). When that daemon
+        cannot be reached, suggestions are skipped with one warning.
+        Setting HEDIT_LSP=0 disables suggestions entirely.
         """
         if self._lsp_resolved:
             return
@@ -214,24 +215,31 @@ class LocalExecutionBackend(ExecutionBackend):
         if os.environ.get("HEDIT_LSP", "").lower() in ("0", "false", "no"):
             return
 
-        from src.lsp import HedLspClient as _Client
+        from src.lsp import HedEngineClient, HedLspClient
         from src.lsp.daemon import socket_file_path
 
         socket = socket_file_path()
-        if not socket.exists():
-            return
-        try:
-            self._lsp_client = await _Client.connect_unix(socket)
-        except (ConnectionRefusedError, FileNotFoundError, OSError, TimeoutError) as exc:
-            # Stale socket file or daemon refusing connections — fall back
-            # to no-LSP. Log at debug since this is a normal degraded path
-            # when the daemon was started and then crashed.
-            logger.debug(
-                "Could not connect to hedit-lspd at %s (%s); running without LSP enrichment",
-                socket,
-                exc,
-            )
-            self._lsp_client = None
+        if socket.exists():
+            try:
+                self._lsp_client = await HedLspClient.connect_unix(socket)
+                return
+            except (ConnectionRefusedError, FileNotFoundError, OSError, TimeoutError) as exc:
+                # Stale socket file or daemon refusing connections; fall back
+                # to the HTTP daemon. Debug level, since this is a normal
+                # degraded path when the daemon was started and then crashed.
+                logger.debug(
+                    "Could not connect to hedit-lspd at %s (%s); using the hed-lsp HTTP daemon",
+                    socket,
+                    exc,
+                )
+
+        self._lsp_client = HedEngineClient()
+        self._owns_lsp_client = True
+
+    async def _close_owned_lsp_client(self) -> None:
+        """Close the HTTP client's connections before the command's event loop ends."""
+        if self._owns_lsp_client and self._lsp_client is not None:
+            await self._lsp_client.shutdown()
 
     def _get_vision_agent(self) -> VisionAgent:
         """Get or create the vision agent."""
@@ -339,14 +347,17 @@ class LocalExecutionBackend(ExecutionBackend):
 
         async def _run() -> Any:
             await self._ensure_lsp_client()
-            workflow = self._get_workflow()
-            return await workflow.run(
-                input_description=description,
-                schema_version=schema_version,
-                max_validation_attempts=max_validation_attempts,
-                run_assessment=run_assessment,
-                no_extend=no_extend,
-            )
+            try:
+                workflow = self._get_workflow()
+                return await workflow.run(
+                    input_description=description,
+                    schema_version=schema_version,
+                    max_validation_attempts=max_validation_attempts,
+                    run_assessment=run_assessment,
+                    no_extend=no_extend,
+                )
+            finally:
+                await self._close_owned_lsp_client()
 
         try:
             with usage_scope() as ledger:
@@ -398,23 +409,26 @@ class LocalExecutionBackend(ExecutionBackend):
         async def _run() -> tuple[str, dict[str, Any], Any]:
             await self._ensure_lsp_client()
             vision_agent = self._get_vision_agent()
-            workflow = self._get_workflow()
+            try:
+                workflow = self._get_workflow()
 
-            # Step 1: Generate image description
-            vision_result = await vision_agent.describe_image(
-                image_data=image_uri,
-                custom_prompt=prompt,
-            )
-            description = vision_result["description"]
+                # Step 1: Generate image description
+                vision_result = await vision_agent.describe_image(
+                    image_data=image_uri,
+                    custom_prompt=prompt,
+                )
+                description = vision_result["description"]
 
-            # Step 2: Generate HED annotation from description
-            final_state = await workflow.run(
-                input_description=description,
-                schema_version=schema_version,
-                max_validation_attempts=max_validation_attempts,
-                run_assessment=run_assessment,
-                no_extend=no_extend,
-            )
+                # Step 2: Generate HED annotation from description
+                final_state = await workflow.run(
+                    input_description=description,
+                    schema_version=schema_version,
+                    max_validation_attempts=max_validation_attempts,
+                    run_assessment=run_assessment,
+                    no_extend=no_extend,
+                )
+            finally:
+                await self._close_owned_lsp_client()
 
             return description, vision_result, final_state
 

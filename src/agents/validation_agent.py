@@ -2,7 +2,7 @@
 
 This agent validates HED annotation strings using HED validation tools
 and provides detailed feedback for corrections. When invalid tags are found,
-it uses hed-lsp CLI to suggest valid alternatives.
+it asks the hed-lsp engine to suggest valid alternatives.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 from src.agents.state import HedAnnotationState
-from src.lsp import HedLspClient
+from src.lsp import TagSuggester
 from src.utils.error_remediation import get_remediator
 from src.utils.schema_loader import HedSchemaLoader
 from src.validation.hed_validator import (
@@ -62,7 +62,7 @@ class ValidationAgent:
     """Agent that validates HED annotations using HED validation tools.
 
     Supports JavaScript (detailed feedback) and Python (always available fallback)
-    validator backends. Uses hed-lsp CLI for suggesting valid tag alternatives
+    validator backends. Uses the hed-lsp engine for suggesting valid tag alternatives
     when available.
     """
 
@@ -81,7 +81,7 @@ class ValidationAgent:
         use_javascript: bool = True,
         validator_path: Path | None = None,
         tests_json_path: Path | str | None = None,
-        lsp_client: HedLspClient | None = None,
+        lsp_client: TagSuggester | None = None,
     ) -> None:
         """Initialize the validation agent.
 
@@ -90,7 +90,7 @@ class ValidationAgent:
             use_javascript: Whether to use JavaScript validator (more detailed)
             validator_path: Path to hed-javascript repository (required if use_javascript=True)
             tests_json_path: Optional path to javascriptTests.json for error remediation
-            lsp_client: Pre-built HedLspClient for tag-replacement suggestions
+            lsp_client: Suggestion client (HedEngineClient or HedLspClient) for tag-replacement suggestions
                 when validation finds invalid tags. None disables suggestions.
         """
         self.schema_loader = schema_loader

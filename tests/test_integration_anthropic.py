@@ -436,6 +436,8 @@ class TestAPIEndpointIntegration:
         os.environ["REQUIRE_API_AUTH"] = "true"
         os.environ["API_KEYS"] = "integration-test-api-key"
         os.environ["USE_JS_VALIDATOR"] = "false"
+        # No tag-suggestion traffic to the public hed-lsp daemon from tests
+        os.environ["HED_LSP_DISABLE"] = "1"
 
         # Clear schema paths - app now handles None gracefully and fetches from GitHub
         for key in ["HED_SCHEMA_DIR", "HED_VALIDATOR_PATH"]:

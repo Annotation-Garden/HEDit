@@ -1,13 +1,20 @@
-"""Persistent client for the hed-lsp Node server.
+"""Clients for the hed-lsp tag-suggestion engine.
 
-The hed-lsp server is a long-running LSP process that loads the HED
-schema and embedding model once at boot. This module speaks the LSP
-wire protocol (JSON-RPC over Content-Length framing) so the Python
-backend can hold one connection for the lifetime of the process and
-issue batched `hed/suggest` requests in milliseconds, instead of
-spawning the `hed-suggest` CLI per query (~6 s per spawn).
+`HedEngineClient` calls the hed-lsp HTTP daemon (`HED_LSP_URL`) and is
+the default for the API server and the CLI. `HedLspClient` speaks the
+LSP wire protocol (JSON-RPC over Content-Length framing) to a local
+server, either a spawned Node child or the opt-in `hedit lsp` daemon's
+Unix socket. Both return the same `HedSuggestResult`, and callers type
+them as `TagSuggester`.
 """
 
 from src.lsp.client import HedLspClient, HedSuggestion, HedSuggestResult
+from src.lsp.engine import HedEngineClient, TagSuggester
 
-__all__ = ["HedLspClient", "HedSuggestion", "HedSuggestResult"]
+__all__ = [
+    "HedEngineClient",
+    "HedLspClient",
+    "HedSuggestion",
+    "HedSuggestResult",
+    "TagSuggester",
+]
