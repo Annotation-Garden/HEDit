@@ -23,28 +23,14 @@ RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && \
     rm -rf /var/lib/apt/lists/*
 
 # Clone HED repositories (self-contained)
-# hed-lsp is pinned to the merge commit on main that landed the
-# `hed/suggest` JSON-RPC request (hed-standard/hed-lsp#31, v0.4.0).
-# Pinning to a SHA (not a tag/branch) so the image is reproducible.
-ARG HED_LSP_REF=36447afb5e48bfecc45af0464b652614ba571414
+# Tag suggestions come from the hed-lsp HTTP daemon (HED_LSP_URL), so
+# hed-lsp is not built into this image; Node stays for the validator.
 RUN git clone --depth 1 https://github.com/hed-standard/hed-schemas.git /app/hed-schemas && \
-    git clone --depth 1 https://github.com/hed-standard/hed-javascript.git /app/hed-javascript && \
-    git clone https://github.com/hed-standard/hed-lsp.git /app/hed-lsp && \
-    git -C /app/hed-lsp checkout --quiet "${HED_LSP_REF}"
+    git clone --depth 1 https://github.com/hed-standard/hed-javascript.git /app/hed-javascript
 
 # Build HED JavaScript validator
 WORKDIR /app/hed-javascript
 RUN npm install && npm run build
-
-# Build the hed-lsp server. As of the npm-to-pnpm migration in hed-lsp,
-# the repo uses pnpm workspaces; install pnpm via corepack so the
-# workspace's lockfile and server/node_modules resolve correctly.
-# The compiled server.js at /app/hed-lsp/server/out/server.js is what
-# the FastAPI lifespan spawns via HED_LSP_SERVER_JS.
-WORKDIR /app/hed-lsp
-RUN corepack enable && corepack prepare pnpm@10.33.4 --activate && \
-    pnpm install --frozen-lockfile && \
-    pnpm run -r compile
 
 # Return to app directory
 WORKDIR /app
@@ -64,7 +50,6 @@ COPY src /app/src
 # Set environment variables for HED resources (internal paths)
 ENV HED_SCHEMA_DIR=/app/hed-schemas/schemas_latest_json \
     HED_VALIDATOR_PATH=/app/hed-javascript \
-    HED_LSP_SERVER_JS=/app/hed-lsp/server/out/server.js \
     USE_JS_VALIDATOR=true
 
 # Expose the application port
