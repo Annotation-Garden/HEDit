@@ -19,7 +19,6 @@ def _candidate_server_js_paths() -> list[Path]:
     if env:
         return [Path(env)]
     return [
-        Path("/app/hed-lsp/server/out/server.js"),
         Path.home() / "Documents/git/hed/hed-lsp/server/out/server.js",
         Path.home() / "git/hed/hed-lsp/server/out/server.js",
     ]

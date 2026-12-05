@@ -30,6 +30,7 @@ On hedtools the deploy scripts attach the HEDit containers to the `hed-lsp` Dock
 so the server sets `HED_LSP_URL=http://hed-lsp:38530`
 and HEDit has its own client address for the daemon's rate limit.
 Elsewhere HEDit uses the public URL.
+Containers join the `hed-lsp` network only at deploy time, so if that network is recreated, redeploy HEDit to attach again.
 
 ## Local development
 Run a daemon from a hed-lsp checkout and point HEDit at it:
