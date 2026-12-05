@@ -65,6 +65,35 @@ jobs:
           pnpm run -r compile
           echo "HED_LSP_SERVER_JS=$RUNNER_TEMP/hed-lsp/server/out/server.js" >> "$GITHUB_ENV"
 
+      - name: Set up Bun for the hed-lsp daemon
+        uses: oven-sh/setup-bun@v2
+
+      - name: Build and start the hed-lsp daemon (for tests/lsp/ live HTTP tests)
+        env:
+          # hed-lsp commit that serves the /v1 daemon with schema 8.4.0
+          # (epic tip on feature/issue-52-epic-hed-engine); move to a tag
+          # once the daemon is released.
+          HED_LSP_DAEMON_REF: a449a75
+        run: |
+          git clone https://github.com/hed-standard/hed-lsp.git "$RUNNER_TEMP/hed-lsp-daemon"
+          git -C "$RUNNER_TEMP/hed-lsp-daemon" checkout --quiet "${HED_LSP_DAEMON_REF}"
+          cd "$RUNNER_TEMP/hed-lsp-daemon"
+          bun install --frozen-lockfile
+          bun run compile
+          cd server
+          nohup node out/daemon/main.js > "$RUNNER_TEMP/hed-lsp-daemon.log" 2>&1 &
+          for _ in $(seq 1 120); do
+            if curl -sf http://127.0.0.1:38530/v1/health > /dev/null; then
+              echo "HED_LSP_URL=http://127.0.0.1:38530" >> "$GITHUB_ENV"
+              curl -s http://127.0.0.1:38530/v1/health
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "hed-lsp daemon did not become healthy"
+          cat "$RUNNER_TEMP/hed-lsp-daemon.log"
+          exit 1
+
       - name: Install uv
         uses: astral-sh/setup-uv@v7
 
