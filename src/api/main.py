@@ -38,7 +38,7 @@ from src.api.models import (
     ValidationResponse,
 )
 from src.api.security import api_key_auth, audit_logger
-from src.lsp import HedLspClient
+from src.lsp import HedEngineClient, TagSuggester
 from src.telemetry import LocalFileStorage, TelemetryCollector, TelemetryEvent
 from src.utils.anthropic_llm import (
     DEFAULT_MODEL,
@@ -58,10 +58,9 @@ workflow: HedAnnotationWorkflow | None = None
 vision_agent: VisionAgent | None = None
 schema_loader: HedSchemaLoader | None = None
 
-# Persistent LSP client; lifetime = process lifetime. Spawned in lifespan
-# so every request reuses one warm Node child instead of cold-booting
-# hed-suggest per keyword.
-lsp_client: HedLspClient | None = None
+# Tag-suggestion client for the hed-lsp daemon (HED_LSP_URL); lifetime =
+# process lifetime, so every request reuses one HTTP connection pool.
+lsp_client: TagSuggester | None = None
 
 # Telemetry collector (initialized in lifespan)
 telemetry_collector: TelemetryCollector | None = None
@@ -115,8 +114,8 @@ def _describe_llm_error(exc: Exception) -> tuple[int, str, str]:
 
 # Sentinel used by the workflow factories to mean "fall back to the
 # server-wide lsp_client global". Per-request callers can pass an
-# explicit None to opt out, or another HedLspClient instance to override.
-_USE_GLOBAL_LSP: HedLspClient = object()  # type: ignore[assignment]
+# explicit None to opt out, or another TagSuggester instance to override.
+_USE_GLOBAL_LSP: TagSuggester = object()  # type: ignore[assignment]
 
 
 def _usage_summary(ledger: UsageLedger) -> UsageSummary | None:
@@ -155,8 +154,8 @@ def _override_header(req: Request, name: str) -> str | None:
 
 
 def _resolve_lsp_client(
-    explicit: HedLspClient | None,
-) -> HedLspClient | None:
+    explicit: TagSuggester | None,
+) -> TagSuggester | None:
     """Pick the per-request LSP client.
 
     Explicit values (including ``None``) win. The sentinel
@@ -175,7 +174,7 @@ def create_anthropic_workflow(
     schema_dir: str | Path | None = None,
     validator_path: str | Path | None = None,
     use_js_validator: bool = True,
-    lsp_client: HedLspClient | None = _USE_GLOBAL_LSP,
+    lsp_client: TagSuggester | None = _USE_GLOBAL_LSP,
 ) -> HedAnnotationWorkflow:
     """Create a workflow with Anthropic Claude LLMs.
 
@@ -285,7 +284,7 @@ def create_byok_workflow(
     model: str | None = None,
     eval_model: str | None = None,
     temperature: float | None = None,
-    lsp_client: HedLspClient | None = _USE_GLOBAL_LSP,
+    lsp_client: TagSuggester | None = _USE_GLOBAL_LSP,
 ) -> HedAnnotationWorkflow:
     """Create a workflow for BYOK mode using the user's Anthropic key.
 
@@ -428,43 +427,22 @@ async def lifespan(app: FastAPI):
     print(f"Schema directory: {schema_dir or 'GitHub (dynamic fetch)'}")
     print(f"Validator path: {validator_path or 'None (using Python validator)'}")
 
-    # Spawn the persistent hed-lsp child once for the lifetime of the
-    # process. Per-request workflows reuse this single warm connection
-    # instead of cold-booting hed-suggest per keyword. Set HED_LSP_DISABLE=1
-    # to fall back to keyword-only preprocessing (no LSP enrichment).
-    # Failures here are logged via the structured logger (not print) so
-    # operators can detect a silently-degraded server from log
-    # aggregation.
+    # Tag suggestions come from the hed-lsp daemon over HTTP (HED_LSP_URL,
+    # default the public instance; on hedtools, http://hed-lsp:38530 over the
+    # hed-lsp Docker network). No connection is made here: when the daemon
+    # cannot be reached, suggestions are skipped with one warning per
+    # process. Set HED_LSP_DISABLE=1 to run without suggestions.
     global lsp_client
     lsp_logger = logging.getLogger("hedit.lsp")
     if os.getenv("HED_LSP_DISABLE", "").lower() in ("1", "true", "yes"):
         lsp_logger.info("LSP client disabled via HED_LSP_DISABLE")
         lsp_client = None
     else:
-        server_js_env = os.getenv("HED_LSP_SERVER_JS")
-        default_server_js = Path("/app/hed-lsp/server/out/server.js")
-        server_js_path = Path(server_js_env) if server_js_env else default_server_js
-        if not server_js_path.exists():
-            lsp_logger.error(
-                "LSP server.js not found at %s; set HED_LSP_SERVER_JS or install "
-                "hed-lsp. Continuing without LSP enrichment.",
-                server_js_path,
-            )
-            lsp_client = None
-        else:
-            try:
-                lsp_client = await HedLspClient.spawn_stdio(
-                    server_js_path,
-                    schema_version=os.getenv("HED_SCHEMA_VERSION", "8.4.0"),
-                )
-                lsp_logger.info("LSP client connected (server.js=%s)", server_js_path)
-            except (RuntimeError, OSError, TimeoutError) as exc:
-                lsp_logger.error(
-                    "LSP client spawn failed; continuing without LSP enrichment. "
-                    "Set HED_LSP_DISABLE=1 to suppress this error.",
-                    exc_info=exc,
-                )
-                lsp_client = None
+        engine_client = HedEngineClient(
+            schema_version=os.getenv("HED_SCHEMA_VERSION", "8.4.0"),
+        )
+        lsp_client = engine_client
+        lsp_logger.info("Tag suggestions from the hed-lsp daemon at %s", engine_client.base_url)
 
     # Initialize workflow (Claude Platform on AWS - unified workflow creation)
     if not os.getenv("ANTHROPIC_API_KEY"):

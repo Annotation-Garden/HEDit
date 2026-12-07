@@ -345,7 +345,6 @@ def _resolve_server_js() -> Path:
     if env:
         return Path(env)
     candidates = [
-        Path("/app/hed-lsp/server/out/server.js"),
         Path.home() / "Documents/git/hed/hed-lsp/server/out/server.js",
     ]
     for candidate in candidates:

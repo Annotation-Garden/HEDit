@@ -12,6 +12,13 @@ on:
       - main
       - develop
 
+# A merge into main or develop is followed seconds later by the bot's version bump; both
+# build the same tag (:latest or :dev), and the build that finishes last would win. One build
+# per ref at a time, the newer replacing the older, leaves the bump's image on the tag.
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}

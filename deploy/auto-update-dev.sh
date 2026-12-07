@@ -57,5 +57,28 @@ if [ "$RUNNING_ID" != "$NEW_ID" ]; then
         $ENV_ARGS \
         "$REGISTRY_IMAGE" > /dev/null
 
+    # On hedtools the hed-lsp daemon runs on the Docker network "hed-lsp";
+    # joining it lets HED_LSP_URL=http://hed-lsp:38530 resolve.
+    if docker network inspect hed-lsp > /dev/null 2>&1; then
+        docker network connect hed-lsp "$CONTAINER_NAME" || \
+            echo "[$(date '+%Y-%m-%d %H:%M')] WARNING: Could not attach $CONTAINER_NAME to the hed-lsp network"
+    else
+        echo "[$(date '+%Y-%m-%d %H:%M')] Docker network hed-lsp not found; if HED_LSP_URL names hed-lsp, $CONTAINER_NAME has no tag suggestions"
+    fi
+
+    # Once the server is up, check that it reaches the hed-lsp daemon; a miss
+    # leaves the service up but without tag suggestions, which /health does
+    # not report.
+    daemon_ok=0
+    for _ in $(seq 1 30); do
+        if docker exec "$CONTAINER_NAME" sh -c '[ "${HED_LSP_DISABLE:-0}" = "1" ] && exit 0; u="${HED_LSP_URL:-https://hedtools.org/hed-lsp}"; curl -fsS -m 5 -o /dev/null "${u%/}/v1/health"' 2>/dev/null; then
+            daemon_ok=1
+            break
+        fi
+        sleep 2
+    done
+    [ "$daemon_ok" = 1 ] || \
+        echo "[$(date '+%Y-%m-%d %H:%M')] ERROR: $CONTAINER_NAME cannot reach the hed-lsp daemon at HED_LSP_URL; tag suggestions are off"
+
     echo "[$(date '+%Y-%m-%d %H:%M')] Dev updated: ${NEW_ID:7:12}"
 fi

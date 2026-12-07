@@ -65,6 +65,38 @@ jobs:
           pnpm run -r compile
           echo "HED_LSP_SERVER_JS=$RUNNER_TEMP/hed-lsp/server/out/server.js" >> "$GITHUB_ENV"
 
+      - name: Set up Bun for the hed-lsp daemon
+        uses: oven-sh/setup-bun@v2
+        with:
+          # hed-lsp's packageManager at HED_LSP_DAEMON_REF; change the two together
+          bun-version: 1.4.3
+
+      - name: Build and start the hed-lsp daemon (for tests/lsp/ live HTTP tests)
+        env:
+          # hed-lsp main commit that the public daemon on hedtools runs
+          # (41aa568, hed-lsp #98); its default allowlist still serves 8.4.0,
+          # the client's default schema. Move it with the hedtools deploy.
+          HED_LSP_DAEMON_REF: 41aa568fafc32573e6e20b62bc4e1e0dca566280
+        run: |
+          git clone https://github.com/hed-standard/hed-lsp.git "$RUNNER_TEMP/hed-lsp-daemon"
+          git -C "$RUNNER_TEMP/hed-lsp-daemon" checkout --quiet "${HED_LSP_DAEMON_REF}"
+          cd "$RUNNER_TEMP/hed-lsp-daemon"
+          bun install --frozen-lockfile
+          bun run compile
+          cd server
+          nohup node out/daemon/main.js > "$RUNNER_TEMP/hed-lsp-daemon.log" 2>&1 &
+          for _ in $(seq 1 120); do
+            if curl -sf http://127.0.0.1:38530/v1/health > /dev/null; then
+              echo "HED_LSP_URL=http://127.0.0.1:38530" >> "$GITHUB_ENV"
+              curl -s http://127.0.0.1:38530/v1/health
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "hed-lsp daemon did not become healthy"
+          cat "$RUNNER_TEMP/hed-lsp-daemon.log"
+          exit 1
+
       - name: Install uv
         uses: astral-sh/setup-uv@v7
 
