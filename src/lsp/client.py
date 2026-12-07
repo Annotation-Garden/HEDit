@@ -4,6 +4,12 @@ Owns either a spawned Node child (`spawn_stdio`) or a Unix-socket
 connection to a running daemon (`connect_unix`). Both transports speak
 the same LSP wire protocol; the client demultiplexes responses by
 JSON-RPC id so multiple `suggest()` calls can be in flight at once.
+
+The server and the CLI get suggestions from the HTTP daemon
+(`src/lsp/engine.py`); this client serves only the opt-in local
+`hedit lsp start` daemon (`connect_unix`). `spawn_stdio` has no caller in
+`src/`: it is kept as the harness for `tests/lsp/test_client_stdio.py`,
+which exercises the shared protocol path without a running daemon.
 """
 
 from __future__ import annotations

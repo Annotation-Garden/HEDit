@@ -73,11 +73,10 @@ jobs:
 
       - name: Build and start the hed-lsp daemon (for tests/lsp/ live HTTP tests)
         env:
-          # hed-lsp commit that serves the /v1 daemon with schema 8.4.0
-          # (epic tip on feature/issue-52-epic-hed-engine). Move it to a
-          # hed-lsp main commit or tag once epic #52 merges; the epic is
-          # merged with a merge commit, so this SHA stays reachable.
-          HED_LSP_DAEMON_REF: a449a756f984a08784f22912d1ed2f1663e88fa8
+          # hed-lsp main commit that the public daemon on hedtools runs
+          # (41aa568, hed-lsp #98); its default allowlist still serves 8.4.0,
+          # the client's default schema. Move it with the hedtools deploy.
+          HED_LSP_DAEMON_REF: 41aa568fafc32573e6e20b62bc4e1e0dca566280
         run: |
           git clone https://github.com/hed-standard/hed-lsp.git "$RUNNER_TEMP/hed-lsp-daemon"
           git -C "$RUNNER_TEMP/hed-lsp-daemon" checkout --quiet "${HED_LSP_DAEMON_REF}"
