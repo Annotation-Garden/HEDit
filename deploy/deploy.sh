@@ -75,8 +75,16 @@ connect_hed_lsp_network() {
         docker network connect hed-lsp "${CONTAINER_NAME}" || \
             echo "[WARN] Could not attach ${CONTAINER_NAME} to the hed-lsp network"
     else
-        echo "Docker network hed-lsp not found; ${CONTAINER_NAME} uses HED_LSP_URL as configured"
+        echo "Docker network hed-lsp not found; if HED_LSP_URL names hed-lsp, ${CONTAINER_NAME} has no tag suggestions"
     fi
+}
+
+check_hed_lsp_daemon() {
+    # Does the new container reach the hed-lsp daemon? A miss leaves the
+    # service up but without tag suggestions, which /health does not report.
+    docker exec "${CONTAINER_NAME}" sh -c '[ "${HED_LSP_DISABLE:-0}" = "1" ] && exit 0; u="${HED_LSP_URL:-https://hedtools.org/hed-lsp}"; curl -fsS -m 5 -o /dev/null "${u%/}/v1/health"' 2>/dev/null \
+        && echo "Container reaches the hed-lsp daemon" \
+        || echo "[ERROR] ${CONTAINER_NAME} cannot reach the hed-lsp daemon at HED_LSP_URL; tag suggestions are off"
 }
 
 wait_for_health() {
@@ -84,6 +92,7 @@ wait_for_health() {
     for i in {1..30}; do
         if curl -sf "http://localhost:${HOST_PORT}/health" > /dev/null 2>&1; then
             echo "Container is healthy!"
+            check_hed_lsp_daemon
             return 0
         fi
         sleep 2

@@ -10,6 +10,43 @@ which are generated from the commit log.
 
 ## [Unreleased]
 
+## [0.7.11a5] - 2026-12-07
+
+Tag suggestions move to the shared hed-lsp daemon.
+
+### Changed
+
+- **Tag suggestions come from the hed-lsp HTTP daemon (#199)**: the API server and the CLI
+  send `POST {HED_LSP_URL}/v1/suggest` (default `https://hedtools.org/hed-lsp`; on hedtools
+  `http://hed-lsp:38530` over the Docker network `hed-lsp`, which the deploy scripts join).
+  The server no longer spawns a Node hed-lsp child and ignores `HED_LSP_SERVER_JS`; the
+  image no longer builds hed-lsp (Node stays for the JavaScript validator), which cuts the
+  deploy image from 3.29 GB to 1.96 GB. When the daemon cannot be reached, annotation runs
+  without suggestions and logs one warning per process.
+  **Privacy note for CLI users**: unless a local `hedit lsp start` daemon is running, the CLI
+  now sends the keywords it extracts and the tags it could not validate to the public daemon
+  at hedtools.org (which logs no request text). Set `HEDIT_LSP=0` to turn suggestions off,
+  or point `HED_LSP_URL` at your own daemon. (#200)
+- The edge Workers' KV bindings (`HED_CACHE`, `RATE_LIMITER`) point at the namespaces in the
+  sccn Cloudflare account. (#197)
+- Deploys check, once the container is healthy, that it reaches the daemon at
+  `HED_LSP_URL`, and log an ERROR when it does not. Docker image builds for one branch run
+  one at a time, so the version bump's image, not the merge commit's, ends up as `:latest`.
+
+## [0.7.11a4] - 2026-10-27
+
+### Changed
+
+- The edge Worker rejects Turnstile-protected requests when `TURNSTILE_SECRET_KEY` is
+  missing, except in development. (#181, #192)
+- Both Workers deploy from Actions (`deploy-workers.yml`), which first checks that the edge
+  Worker has `BACKEND_API_KEY` and `TURNSTILE_SECRET_KEY` in the target account.
+  (#194, #196)
+- The backend's CORS list drops the account-scoped `pages.dev` entries, and
+  `hedit.pages.dev` visitors are redirected to `annotation.garden/hedit/`. (#191)
+
+## [0.7.11a3] - 2026-10-27
+
 ### Fixed
 
 - `/health` now runs a real validation ("Red") through the workflow's active
@@ -17,6 +54,17 @@ which are generated from the commit log.
   so a broken JavaScript validator (Node missing, hed-javascript not built)
   reports `validator_available: false` and a degraded status. The probe
   result is cached for five minutes. (#27)
+
+### Changed
+
+- HEDit is served from annotation.garden paths instead of pages.dev and workers.dev. (#182)
+- The server `.env` is rendered from Infisical before each deploy. (#184)
+- The Docker base image moves from Debian 11 to Debian 12; image builds had failed since
+  2026-09-07. (#186)
+
+## [0.7.11a2] - 2026-09-01
+
+### Fixed
 
 - Frontend: showing an error no longer destroys the results section.
   `displayError` used to replace the entire `#results` markup,
