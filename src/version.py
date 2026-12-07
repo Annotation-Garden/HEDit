@@ -1,6 +1,6 @@
 """Version information for HEDit."""
 
-__version__ = "0.7.11.dev19"
+__version__ = "0.7.11.dev20"
 __version_info__ = (0, 7, 11, "dev")
 
 
